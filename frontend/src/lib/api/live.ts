@@ -20,6 +20,7 @@ export function toMentorQuery(params: MentorSearchParams) {
     price_min: params.price_min !== undefined ? Math.round(params.price_min * 100) : undefined,
     price_max: params.price_max !== undefined ? Math.round(params.price_max * 100) : undefined,
     available_within_days: params.available_within,
+    in_person: params.in_person || undefined,
     ordering: params.sort ? ORDERING[params.sort] : undefined,
     page: params.page,
     page_size: params.page_size,
@@ -27,6 +28,9 @@ export function toMentorQuery(params: MentorSearchParams) {
 }
 
 const id = (value: string) => encodeURIComponent(value);
+
+/** Upper bound when following pagination (100 per page → 2,000 items). */
+const MAX_PAGES = 20;
 
 export function createLiveAuthApi(request: Transport): AuthApi {
   return {
@@ -80,10 +84,28 @@ export function createLiveDataApi(request: Transport): DataApi {
     bookings: {
       list: (params = {}) =>
         request("/bookings/", { query: { scope: params.scope, status: params.status } }),
+      listAll: async (params = {}) => {
+        const all: Booking[] = [];
+        for (let page = 1; page <= MAX_PAGES; page += 1) {
+          const result = await request<Paginated<Booking>>("/bookings/", {
+            query: { scope: params.scope, status: params.status, page, page_size: 100 },
+          });
+          all.push(...result.results);
+          if (!result.next) break;
+        }
+        return all;
+      },
       get: (bookingId) => request(`/bookings/${id(bookingId)}/`),
       create: (input) => request("/bookings/", { method: "POST", body: input }),
       cancel: (bookingId, reason) => action(bookingId, "cancel", { reason }),
-      accept: (bookingId) => action(bookingId, "accept"),
+      accept: (bookingId, details = {}) =>
+        action(bookingId, "accept", {
+          ...(details.meetingPlace ? { meeting_place: details.meetingPlace } : {}),
+          ...(details.meetingUrl ? { meeting_url: details.meetingUrl } : {}),
+        }),
+      setMeetingLink: (bookingId, meetingUrl) => action(bookingId, "meeting-link", { meeting_url: meetingUrl }),
+      setMeetingPlace: (bookingId, meetingPlace) =>
+        action(bookingId, "meeting-place", { meeting_place: meetingPlace }),
       decline: (bookingId, reason) => action(bookingId, "decline", { reason }),
       complete: (bookingId) => action(bookingId, "complete"),
       review: (bookingId, input) =>
@@ -91,7 +113,17 @@ export function createLiveDataApi(request: Transport): DataApi {
       checkout: (bookingId) => request(`/bookings/${id(bookingId)}/checkout/`, { method: "POST" }),
     },
     student: {
-      savedMentors: () => request("/me/student/saved-mentors/"),
+      savedMentors: (page) => request("/me/student/saved-mentors/", { query: { page } }),
+      isSaved: async (mentorIdOrSlug) => {
+        for (let page = 1; page <= MAX_PAGES; page += 1) {
+          const result = await request<Paginated<MentorSummaryRow>>("/me/student/saved-mentors/", {
+            query: { page, page_size: 100 },
+          });
+          if (result.results.some((m) => m.id === mentorIdOrSlug || m.slug === mentorIdOrSlug)) return true;
+          if (!result.next) return false;
+        }
+        return false;
+      },
       saveMentor: (mentorId) =>
         request(`/me/student/saved-mentors/${id(mentorId)}/`, { method: "PUT" }),
       unsaveMentor: (mentorId) =>
@@ -103,6 +135,11 @@ export function createLiveDataApi(request: Transport): DataApi {
       updateGoal: (goalId, input) =>
         request(`/me/student/goals/${id(goalId)}/`, { method: "PATCH", body: input }),
       deleteGoal: (goalId) => request(`/me/student/goals/${id(goalId)}/`, { method: "DELETE" }),
+      packages: (mentorId) => request("/me/student/packages/", { query: { mentor: mentorId } }),
+      package: (purchaseId) => request(`/me/student/packages/${id(purchaseId)}/`),
+      buyPackage: (packageId, format) =>
+        request(`/packages/${id(packageId)}/purchase/`, { method: "POST", body: format ? { format } : {} }),
+      registerSeminar: (seminarId) => request(`/seminars/${id(seminarId)}/register/`, { method: "POST" }),
     },
     mentor: {
       profile: () => request("/me/mentor/profile/"),
@@ -119,6 +156,18 @@ export function createLiveDataApi(request: Transport): DataApi {
       createService: (input) => request("/me/mentor/services/", { method: "POST", body: input }),
       updateService: (serviceId, input) =>
         request(`/me/mentor/services/${id(serviceId)}/`, { method: "PATCH", body: input }),
+      packages: () => request("/me/mentor/packages/"),
+      createPackage: (input) => request("/me/mentor/packages/", { method: "POST", body: input }),
+      updatePackage: (packageId, input) =>
+        request(`/me/mentor/packages/${id(packageId)}/`, { method: "PATCH", body: input }),
+      deletePackage: (packageId) => request(`/me/mentor/packages/${id(packageId)}/`, { method: "DELETE" }),
+      seminars: () => request("/me/mentor/seminars/"),
+      createSeminar: (input) => request("/me/mentor/seminars/", { method: "POST", body: input }),
+      updateSeminar: (seminarId, input) =>
+        request(`/me/mentor/seminars/${id(seminarId)}/`, { method: "PATCH", body: input }),
+      cancelSeminar: (seminarId, reason) =>
+        request(`/me/mentor/seminars/${id(seminarId)}/cancel/`, { method: "POST", body: { reason } }),
+      completeSeminar: (seminarId) => request(`/me/mentor/seminars/${id(seminarId)}/complete/`, { method: "POST" }),
       availabilityRules: () => request("/me/mentor/availability/rules/"),
       replaceAvailabilityRules: (rules) =>
         request("/me/mentor/availability/rules/", { method: "PUT", body: rules }),
@@ -128,18 +177,20 @@ export function createLiveDataApi(request: Transport): DataApi {
           body: { evidence_note: evidenceNote },
         }),
       earningsSummary: () => request("/me/mentor/earnings/summary/"),
-      ledger: () => request("/me/mentor/earnings/ledger/"),
-      payouts: () => request("/me/mentor/payouts/"),
+      ledger: (page) => request("/me/mentor/earnings/ledger/", { query: { page } }),
+      payouts: (page) => request("/me/mentor/payouts/", { query: { page } }),
     },
     admin: {
+      revealMeetingPlace: (bookingId, reason) =>
+        request(`/admin/bookings/${id(bookingId)}/meeting-place/`, { method: "POST", body: { reason } }),
       stats: (params = {}) => request("/admin/stats/", { query: { ...params } }),
       users: (params = {}) => request("/admin/users/", { query: { ...params } }),
       suspendUser: (userId, reason) =>
         request(`/admin/users/${id(userId)}/suspend/`, { method: "POST", body: { reason } }),
       reactivateUser: (userId) =>
         request(`/admin/users/${id(userId)}/reactivate/`, { method: "POST" }),
-      verificationRequests: (status) =>
-        request("/admin/verification-requests/", { query: { status } }),
+      verificationRequests: (status, page) =>
+        request("/admin/verification-requests/", { query: { status, page } }),
       approveVerification: (requestId) =>
         request(`/admin/verification-requests/${id(requestId)}/approve/`, { method: "POST" }),
       rejectVerification: (requestId, reason) =>
@@ -153,7 +204,7 @@ export function createLiveDataApi(request: Transport): DataApi {
       payments: (params = {}) => request("/admin/payments/", { query: { ...params } }),
       refundPayment: (paymentId, input) =>
         request(`/admin/payments/${id(paymentId)}/refund/`, { method: "POST", body: input }),
-      refunds: () => request("/admin/refunds/"),
+      refunds: (page) => request("/admin/refunds/", { query: { page } }),
       reviews: (params = {}) => request("/admin/reviews/", { query: { ...params } }),
       hideReview: (reviewId, reason) =>
         request(`/admin/reviews/${id(reviewId)}/hide/`, { method: "POST", body: { reason } }),
@@ -161,7 +212,7 @@ export function createLiveDataApi(request: Transport): DataApi {
         request(`/admin/reviews/${id(reviewId)}/publish/`, { method: "POST", body: {} }),
       auditLog: (params = {}) => request("/admin/audit-log/", { query: { ...params } }),
       notifications: (params = {}) => request("/admin/notifications/", { query: { ...params } }),
-      reports: (status) => request("/admin/reports/", { query: { status } }),
+      reports: (status, page) => request("/admin/reports/", { query: { status, page } }),
       resolveReport: (reportId, input) =>
         request(`/admin/reports/${id(reportId)}/resolve/`, { method: "POST", body: input }),
     },
@@ -169,5 +220,6 @@ export function createLiveDataApi(request: Transport): DataApi {
 }
 
 type DataTaxonomy = Awaited<ReturnType<DataApi["taxonomy"]["get"]>>;
+type MentorSummaryRow = Awaited<ReturnType<DataApi["mentors"]["search"]>>["results"][number];
 type DataGoal = Awaited<ReturnType<DataApi["student"]["goals"]>>[number];
 type DataService = Awaited<ReturnType<DataApi["mentor"]["services"]>>[number];

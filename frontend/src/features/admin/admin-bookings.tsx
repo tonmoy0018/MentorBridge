@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarDays } from "lucide-react";
+import { CalendarDays, MapPin } from "lucide-react";
 import { useState } from "react";
 import { toast } from "sonner";
 import type { Booking, BookingStatus } from "@/lib/api/types";
@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { BookingStatusBadge, bookingStatusLabel } from "@/components/bookings/booking-status-badge";
 import { PageHeader } from "@/components/common/page-header";
+import { Pager } from "@/components/common/pager";
 import { QueryView } from "@/components/common/query-view";
 import { useCurrentUser } from "@/components/dashboard/current-user";
 import { ConfirmationDialog } from "@/components/feedback/confirmation-dialog";
@@ -26,7 +27,13 @@ export function AdminBookings() {
   const [status, setStatus] = useState<BookingStatus | "">("");
   const [cancelling, setCancelling] = useState<Booking | null>(null);
   const [refund, setRefund] = useState(true);
-  const query = useApiQuery(`admin:bookings:${status}`, () => api.admin.bookings({ status: status || undefined }));
+  const [page, setPage] = useState(1);
+  const [locating, setLocating] = useState<Booking | null>(null);
+  // Places revealed in this page view only; never cached or stored.
+  const [revealed, setRevealed] = useState<Record<string, string>>({});
+  const query = useApiQuery(`admin:bookings:${status}:${page}`, () =>
+    api.admin.bookings({ status: status || undefined, page }),
+  );
 
   return (
     <div className="grid grid-cols-1 gap-6">
@@ -38,7 +45,10 @@ export function AdminBookings() {
             <label htmlFor="booking-status" className="text-sm whitespace-nowrap text-muted-foreground">
               Status
             </label>
-            <NativeSelect id="booking-status" value={status} onChange={(e) => setStatus(e.target.value as BookingStatus | "")} className="w-48">
+            <NativeSelect id="booking-status" value={status} onChange={(e) => {
+                setStatus(e.target.value as BookingStatus | "");
+                setPage(1);
+              }} className="w-48">
               <option value="">All statuses</option>
               {STATUSES.map((s) => (
                 <option key={s} value={s}>
@@ -73,7 +83,28 @@ export function AdminBookings() {
                   {page.results.map((b) => (
                     <TableRow key={b.id}>
                       <TableCell className="whitespace-nowrap">{formatDateTime(b.start_at, user.timezone)}</TableCell>
-                      <TableCell>{b.service_title}</TableCell>
+                      <TableCell>
+                        {b.service_title}
+                        {b.seminar ? <span className="block text-xs text-muted-foreground">Group seminar</span> : null}
+                        {b.format === "in_person" ? (
+                          <span className="mt-1 flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                            <MapPin className="size-3.5" aria-hidden="true" />
+                            In person{b.in_person_area ? ` · ${b.in_person_area}` : ""}
+                            {revealed[b.id] !== undefined ? (
+                              <span className="font-medium text-foreground">{revealed[b.id]}</span>
+                            ) : (
+                              <Button
+                                size="sm"
+                                variant="link"
+                                className="h-auto p-0 text-xs"
+                                onClick={() => setLocating(b)}
+                              >
+                                Show exact location
+                              </Button>
+                            )}
+                          </span>
+                        ) : null}
+                      </TableCell>
                       <TableCell>{b.mentor.display_name}</TableCell>
                       <TableCell>{b.student.display_name}</TableCell>
                       <TableCell>
@@ -103,6 +134,7 @@ export function AdminBookings() {
           )
         }
       </QueryView>
+      <Pager page={page} count={query.data?.count ?? 0} onPageChange={setPage} />
       <ConfirmationDialog
         open={cancelling !== null}
         onOpenChange={(open) => !open && setCancelling(null)}
@@ -126,6 +158,22 @@ export function AdminBookings() {
           </label>
         ) : null}
       </ConfirmationDialog>
+      <ConfirmationDialog
+        open={locating !== null}
+        onOpenChange={(open) => !open && setLocating(null)}
+        title="Show the exact meeting location?"
+        description="Use this only for safety or to handle a report. Your name, the time and your reason are recorded in the audit log."
+        confirmLabel="Show location"
+        reason={{ label: "Why do you need it?", placeholder: "e.g. Student reported a safety concern", required: true }}
+        onConfirm={async (reason) => {
+          if (!locating) return;
+          const result = await api.admin.revealMeetingPlace(locating.id, reason);
+          setRevealed((current) => ({
+            ...current,
+            [locating.id]: result.meeting_place ?? "The mentor hasn't set a place yet.",
+          }));
+        }}
+      />
       <AdminSecurityNote />
     </div>
   );

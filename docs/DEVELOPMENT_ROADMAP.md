@@ -173,6 +173,96 @@ See [PAYMENTS.md](PAYMENTS.md).
 - [x] Booking emails (payments stage); in-app notifications still open
 - [ ] E2E isn't wired into CI yet (M7)
 
+## PRR — Production-readiness review (2026-11-06)
+
+Independent backend and frontend reviews plus a local rehearsal of the production stack ([DEPLOYMENT.md](DEPLOYMENT.md)).
+
+### Fixed (with regression tests)
+- [x] **Search DoS:** each search term added JOIN pairs, so 4 terms cost ~1e11× one term. It now uses subqueries, and production has a 30 s `statement_timeout`.
+- [x] **Server-rendered pages broken in production:** Django's HTTPS redirect hit Next.js's internal HTTP calls. Next.js now forwards `X-Forwarded-Proto/Host/For`.
+- [x] **SSR traffic shared one rate-limit bucket:** all anonymous page views counted against the Next.js server's IP. Fixed by the same header forwarding.
+- [x] **Stranded captures:** money captured while the booking stayed `requested` or closed. A capture now confirms the booking, or refunds it automatically if the booking closed; a retried accept is idempotent.
+- [x] **Django admin login** had no throttling (now 10 failures per IP and 5 per account per 15 min).
+- [x] **Profile saves overwrote admin decisions** (verification status, rating, commission). Saves now write only the changed fields.
+- [x] **Per-account login limit bypass** with look-alike emails (`ſ`, `ı`).
+- [x] **Calendar blocking:** one student could hold unlimited slots. Now capped at 5 pending bookings per student and 2 per mentor.
+- [x] **Smaller backend fixes:**
+  - decompression-bomb avatar → 500;
+  - reactivation revived old sessions;
+  - registration race → 500;
+  - HTML-escaped email subjects;
+  - reviews editable or deletable in Django admin without a rating recalculation;
+  - lost dispute plus pending refund broke the refund constraint.
+- [x] **Open redirect after login** via dot-segments (`/.//evil.example`).
+- [x] **Bookings board** dropped the newest bookings past 50. Admin lists (including the verification queue), saved mentors and earnings were cut at 20. All are paginated now.
+- [x] **Frontend fixes:**
+  - dashboard and global error boundaries;
+  - production Content-Security-Policy, with E2E checks for no console errors;
+  - 403 messages no longer blame the role for CSRF failures;
+  - the checkout notice no longer promises updates it doesn't deliver, and handles session expiry;
+  - Back from the provider no longer leaves a stuck button.
+- [x] **Dependencies:** the `shadcn` CLI moved to devDependencies. `pnpm audit --prod` went from 2 advisories (1 moderate, 1 low) to 0.
+- [x] **Production configuration** (`deploy/`, frontend Dockerfile):
+  - `prod.py` refuses unsafe or misconfigured settings;
+  - static and media are served;
+  - access logs record the client IP;
+  - backup and restore were tested.
+
+### Known, not fixed (accepted for MVP or needing a decision)
+- [ ] Mentors can change their **name** after approval without re-review or audit.
+- [ ] Registration reveals whether an email is registered (login and reset don't).
+- [ ] Suspending a mentor doesn't cancel their upcoming bookings; an admin must cancel them (Admin → Bookings).
+- [ ] Mentors can mark a session completed as soon as it starts, which makes earnings "available" early. There's no no-show process for students.
+- [ ] `available_within_days` search is CPU-heavy: slot generation for up to 500 mentors, in Python.
+- [ ] **Frontend:**
+  - a few texts hard-code the 24 h cancellation window;
+  - an out-of-range directory page shows an error, not the empty state;
+  - signed-in visitors to `/login?next=` lose `next`;
+  - tall sticky sidebars on short screens;
+  - login/signup buttons re-enable before navigation;
+  - the directory makes 6 API calls per view (taxonomy isn't cached).
+- [ ] Development-only: IP rate limits can be spoofed through the dev proxy. Production overwrites the header at Caddy.
+- [ ] Media on a local volume: single host only. Use object storage before scaling out.
+
+## PKG — Session packages and in-person sessions (2026-11-08)
+
+### Done
+- Services can be online, in person, or both, with an in-person extra and a public area. The format is chosen at booking; the mentor shares the exact meeting place, visible to the student once confirmed and never sent in emails. There is an "in person" search filter.
+- Mentors create packages (N sessions of a service, format, price, validity). Students get free packages and book sessions from them. Credits are derived from bookings and follow the cancellation policy. Mentors can't delete a service a package uses, change its length, or drop a format a package uses.
+- Tests: `tests/test_packages.py` (31 backend tests), `tests/lib/sessions.test.ts`, E2E journey step M (mentor creates an in-person service and a package; a student gets the package, books from it, and books an in-person session that the mentor accepts with a meeting place).
+
+### Not done
+- ~~Paid package checkout~~: done in PRICE below.
+- No admin screen for package purchases yet (read-only Django admin only). No email when a student gets a package.
+- In-person safety: guidance text only (meet in public). No identity checks or in-app reporting tied to a meeting.
+
+## PRICE — Paid sessions, multi-session options, meeting links (2026-11-19)
+
+### Done
+- No free sessions: `MIN_SESSION_PRICE_CENTS` (default 100) enforced when services and seminars are created or edited; exposed as `min_session_price` in `GET /config/`. Test and E2E settings use 0 so those suites can run without payments.
+- Packages became multi-session options of a service (`session_count`, `discount_percent`, `validity_days`); prices are derived per format. The data migration turned existing fixed prices into the equivalent discount.
+- Paid options are bought through the provider: `Payment` now belongs to a booking **or** a package purchase; purchases are `pending_payment` → `active` (captured at once on authorisation) / `cancelled` / `refunded`. Earnings and admin payments include them.
+- Mentors can set a meeting link per online session (on accept or later).
+- Tests: `tests/test_packages.py` (bundle payments with signed webhooks, minimum price, meeting links); E2E step M rewritten for the booking-panel flow.
+
+### Not done
+- No automatic refund of unused sessions when a student asks to cancel a bundle; an admin refunds from the payments page.
+- No in-browser test of a real card payment: the E2E suite runs with payments off. Verify with Stripe test mode (PAYMENTS.md §5).
+
+## SEM — Group seminars (2026-11-18)
+
+### Done
+- `Seminar` model; each seat is a `Booking` with `seminar` set, so payments, refunds, cancellations, reminders, reviews and the student's bookings list are shared with one-to-one sessions. The mentor overlap constraint skips seats; scheduled seminars count as busy time in slot generation; the student overlap constraint still applies.
+- Mentor: schedule, edit (terms locked once anyone registers), cancel (all seats cancelled and refunded, one email each) and complete seminars from Services, with the attendee list. Public: "Group seminars" on the profile and a One-to-one / Group seminar choice in the booking panel. Admin: `GET /admin/seminars/` and cancel (API only; read-only Django admin).
+- Tests: `tests/test_seminars.py` (20 backend tests), E2E journey step N (schedule, choose in the panel, fill the last seat, cancel).
+
+- Admin access to exact locations (2026-11-18): `POST /admin/bookings/{id}/meeting-place/` and `/admin/seminars/{id}/meeting-place/` reveal the place in any status, require a reason and write an audit entry (`*.meeting_place_viewed`, reason only). Admin lists and booking detail never include the place. "Show exact location" on the admin Bookings page. Tests: `tests/test_meeting_place_access.py`, E2E step M.
+
+### Not done
+- Waiting list for full seminars; automatic cancellation below a minimum number of attendees; recurring series ("6 weekly classes").
+- A public `/seminars` listing across mentors, and an admin dashboard page (the API exists).
+- Paid seats depend on payments going live, like everything paid.
+
 ## M7 — Hardening & launch readiness
 - [ ] GitHub Actions CI: lint, typecheck, backend tests (Postgres service), frontend tests, Playwright, `pip-audit`, `pnpm audit`, OpenAPI type drift check
 - [ ] Security review (OWASP ASVS L1 checklist), CSP, HSTS, cookie flags verified in prod config
@@ -201,7 +291,8 @@ See [PAYMENTS.md](PAYMENTS.md).
 | Tax treatment of commission and session fees | M4 / launch | Product owner + accountant |
 | Email provider choice | M5 (prod), M7 | Product owner |
 | Launch geography/currency | M4 | Product owner |
-| Hosting platform | M7 | Product owner / engineering |
+| Hosting platform + domain + SMTP provider | M7 | Product owner / engineering |
+| **Privacy policy and terms of service** (none exist; payment providers require them) | Launch | Product owner + legal |
 | Mentor verification evidence policy | M2 | Product owner |
 | Local Python 3.13 (optional, for IDE tooling; backend runs in Docker) | — | Developer |
 
@@ -213,3 +304,4 @@ See [PAYMENTS.md](PAYMENTS.md).
 | 2026-10-27 | BE | Django/DRF/PostgreSQL backend matching the frontend contract. Integration run found and fixed a 500 on `GET /categories/` (counts not requested) and added a regression test. A throwaway `mentorbridge_integration` database was created for the live run and dropped afterwards; the dev database holds no test data. | `pytest` 143/143 ✅ (PostgreSQL) · `ruff check` ✅ · `ruff format --check` ✅ · `makemigrations --check` ✅ · `spectacular --validate --fail-on-warn` ✅ · frontend `typecheck` ✅ + `vitest` 57/57 ✅ · live browser flow (signup → profile → service → hours → verification → admin approve → student booking → mentor accept → confirmed + meeting link → logout) ✅ |
 | 2026-10-27 | INT | Web app integrated with the API; mock layer removed; contract check added. Live E2E found 3 real bugs, all fixed with regression tests. | backend `pytest` 150/150 ✅ · `ruff` ✅ · `makemigrations --check` ✅ · OpenAPI `--fail-on-warn` ✅ · frontend `lint` ✅ · `typecheck` + contract check ✅ · `vitest` 66/66 ✅ · `playwright` 35/35 ✅ against the real stack, twice in a row |
 | 2026-11-06 | M4/M5/M6 | Payments (provider abstraction + Stripe adapter, webhooks, commission, refunds, disputes), transactional email and admin operations. **Live payments and payouts are not operational: no provider chosen, no real provider account used.** Found and fixed: late authorisations on an already-cancelled checkout stayed held; reset/verification links persisted in the email table; email links were HTML-escaped; `AdminStats` schema dropped the `test` block; `Refund.status` documented with the wrong enum; compose didn't pass payment settings. | backend `pytest` 307 passed, 2 skipped (stripe-mock tests, run separately: 2/2 ✅ against `stripe/stripe-mock:v0.206.0`) ✅ · `ruff` ✅ · `makemigrations --check` ✅ · OpenAPI `--fail-on-warn` ✅ · mutation check: bypassing signature verification or the late-payment fix fails tests ✅ · frontend `lint` ✅ · `typecheck` + contract check ✅ · `vitest` 79/79 ✅ · `playwright` 35/35 ✅ (payments disabled) |
+| 2026-11-06 | PRR | Production-readiness review: independent backend and frontend audits, fixes for all high and medium findings (see PRR), production configuration in `deploy/` rehearsed locally over HTTPS (images, prod settings, migrations, smoke tests, avatar upload, backup and restore). **Not deployed publicly.** | backend `pytest` 327 passed, 2 skipped (stripe-mock 2/2 ✅ separately) ✅ · `ruff` ✅ · `makemigrations --check` ✅ · OpenAPI `--fail-on-warn` ✅ · `check --deploy` (prod settings, in the prod image): only the opt-in HSTS preload warning · mutation check: the old search query fails the new cost test ✅ · frontend `lint` ✅ · `typecheck` + contract ✅ · `vitest` 85/85 ✅ · `playwright` 37/37 ✅ (incl. no console errors under CSP) · `pnpm audit --prod`: 0 known vulnerabilities · production Docker images build ✅ |

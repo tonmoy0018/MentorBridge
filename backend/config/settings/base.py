@@ -37,6 +37,8 @@ INSTALLED_APPS = [
     "apps.mentors",
     "apps.students",
     "apps.bookings",
+    "apps.packages",
+    "apps.seminars",
     "apps.payments",
     "apps.reviews",
     "apps.moderation",
@@ -190,6 +192,8 @@ SPECTACULAR_SETTINGS = {
     ],
     "ENUM_NAME_OVERRIDES": {
         "RoleEnum": "apps.users.models.Role",
+        "SessionFormatEnum": "apps.mentors.models.SessionFormat",
+        "SeminarStatusEnum": "apps.seminars.models.SeminarStatus",
         "BookingStatusEnum": "apps.bookings.models.BookingStatus",
         "VerificationStatusEnum": "apps.mentors.models.VerificationStatus",
         "VerificationRequestStatusEnum": "apps.mentors.models.VerificationRequestStatus",
@@ -223,11 +227,17 @@ ADMIN_URL = env("DJANGO_ADMIN_URL", default="django-admin/")
 # Marketplace rules (docs/PRODUCT_REQUIREMENTS.md §6).
 PLATFORM_CURRENCY = env("PLATFORM_CURRENCY", default="USD")
 PLATFORM_FEE_BPS = env.int("PLATFORM_FEE_BPS", default=1500)  # 15.00%
+# Lowest price a mentor can set for a session or a seminar seat (no free sessions by default).
+MIN_SESSION_PRICE_CENTS = env.int("MIN_SESSION_PRICE_CENTS", default=100)
 # How long a paid booking holds its slot while the student pays. Checkout sessions last at least
 # CHECKOUT_MIN_MINUTES (Stripe's minimum is 30), and the hold is extended to match.
 BOOKING_HOLD_MINUTES = env.int("BOOKING_HOLD_MINUTES", default=30)
 CHECKOUT_MIN_MINUTES = 31
 PAYMENT_WEBHOOK_GRACE_MINUTES = env.int("PAYMENT_WEBHOOK_GRACE_MINUTES", default=5)
+# Unconfirmed bookings (held for payment or awaiting the mentor) a student may have at once,
+# so one account can't block mentors' calendars.
+MAX_PENDING_BOOKINGS_PER_STUDENT = env.int("MAX_PENDING_BOOKINGS_PER_STUDENT", default=5)
+MAX_PENDING_BOOKINGS_PER_MENTOR_PAIR = env.int("MAX_PENDING_BOOKINGS_PER_MENTOR_PAIR", default=2)
 # Card authorisations last about 7 days, so mentors must respond well within that.
 MENTOR_RESPONSE_HOURS = env.int("MENTOR_RESPONSE_HOURS", default=48)
 if not 1 <= MENTOR_RESPONSE_HOURS <= 120:

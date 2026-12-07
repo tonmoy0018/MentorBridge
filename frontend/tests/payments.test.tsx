@@ -8,7 +8,11 @@ import { goToCheckout } from "@/lib/checkout";
 
 const getBooking = vi.fn();
 let search = new URLSearchParams();
-vi.mock("next/navigation", () => ({ useSearchParams: () => search }));
+vi.mock("next/navigation", () => ({
+  useSearchParams: () => search,
+  useRouter: () => ({ replace: vi.fn(), push: vi.fn() }),
+  usePathname: () => "/dashboard/student/bookings",
+}));
 vi.mock("@/lib/data/client", () => ({ api: { bookings: { get: (id: string) => getBooking(id) } } }));
 
 const HOUR = 3_600_000;
@@ -25,6 +29,11 @@ function booking(status: BookingStatus, overrides: Partial<Booking> = {}): Booki
     price: { amount_cents: 4000, currency: "USD" },
     student_note: "",
     meeting_url: null,
+    format: "online",
+    in_person_area: "",
+    meeting_place: null,
+    package: null,
+    seminar: null,
     mentor: { id: "m1", slug: "mia", display_name: "Mia Mentor", headline: "Engineer", avatar_url: null },
     student: { id: "s1", display_name: "Jordan Lee", avatar_url: null },
     hold_expires_at: new Date(NOW + HOUR / 2).toISOString(),

@@ -40,6 +40,7 @@ TEMPLATES = {
     "booking_confirmed_mentor",
     "booking_declined_student",
     "booking_cancelled",
+    "seminar_cancelled",
     "booking_expired_student",
     "session_reminder",
     "payment_failed",
@@ -85,7 +86,9 @@ def deliver(notification_id) -> bool:
         return False
     try:
         subject = render_to_string(
-            f"notifications/email/{notification.template}.subject.txt", notification.context
+            f"notifications/email/{notification.template}.subject.txt",
+            notification.context,
+            using="email_text",
         )
         body = render_to_string(
             f"notifications/email/{notification.template}.txt", notification.context, using="email_text"

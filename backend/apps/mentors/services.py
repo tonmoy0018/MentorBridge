@@ -14,9 +14,11 @@ from apps.common.models import record_audit
 from apps.notifications.services import notify
 
 from .models import (
+    MAX_PRICE_CENTS,
     AvailabilityRule,
     MentorProfile,
     MentorService,
+    SessionFormat,
     VerificationRequest,
     VerificationRequestStatus,
     VerificationStatus,
@@ -53,7 +55,9 @@ def update_profile(mentor: MentorProfile, data: dict, *, actor, request=None) ->
     changed_public = sorted(f for f in PUBLIC_FIELDS if f in data and getattr(mentor, f) != data[f])
     for field, value in data.items():
         setattr(mentor, field, value)
-    mentor.save()
+    # Only the submitted columns: a full save would write back stale copies of fields that
+    # admins and other services change concurrently (verification status, rating, commission).
+    mentor.save(update_fields=[*data.keys(), "updated_at"])
 
     if categories is not None:
         mentor.categories.set(categories)
@@ -81,25 +85,59 @@ def _check_currency(currency: str | None) -> str:
     return currency
 
 
+def check_min_price(price_cents: int, field: str = "price_cents") -> None:
+    minimum = settings.MIN_SESSION_PRICE_CENTS
+    if price_cents < minimum:
+        raise ValidationError(
+            {field: f"Set a price of at least {minimum / 100:,.2f} {settings.PLATFORM_CURRENCY}."}
+        )
+
+
+def _check_formats(service: MentorService) -> None:
+    check_min_price(service.price_cents)
+    if not (service.online or service.in_person):
+        raise ValidationError({"online": "Offer the service online, in person, or both."})
+    if service.in_person:
+        service.in_person_area = service.in_person_area.strip()
+        if len(service.in_person_area) < 3:
+            raise ValidationError(
+                {"in_person_area": "Say where you meet in person, e.g. a neighbourhood or city."}
+            )
+    if service.price_for(SessionFormat.IN_PERSON) > MAX_PRICE_CENTS:
+        raise ValidationError({"in_person_extra_cents": "The in-person price is too high."})
+
+
 def create_service(mentor: MentorProfile, data: dict) -> MentorService:
-    return MentorService.objects.create(
-        mentor=mentor, currency=_check_currency(data.pop("currency", None)), **data
-    )
+    service = MentorService(mentor=mentor, currency=_check_currency(data.pop("currency", None)), **data)
+    _check_formats(service)
+    service.save()
+    return service
 
 
 def update_service(service: MentorService, data: dict) -> MentorService:
     if "currency" in data:
         service.currency = _check_currency(data.pop("currency"))
+    if (
+        "duration_minutes" in data
+        and data["duration_minutes"] != service.duration_minutes
+        and service.packages.exists()
+    ):
+        raise ValidationError(
+            {"duration_minutes": "Packages use this service's length. Create a new service instead."}
+        )
     for field, value in data.items():
         setattr(service, field, value)
+    _check_formats(service)
     service.save()
     return service
 
 
 def delete_service(service: MentorService) -> None:
-    """Services with bookings are kept for history; deactivate them instead."""
-    if service.bookings.exists():
-        raise Conflict("service_in_use", "This service has bookings. Hide it instead of deleting it.")
+    """Services with bookings or packages are kept for history; deactivate them instead."""
+    if service.bookings.exists() or service.packages.exists():
+        raise Conflict(
+            "service_in_use", "This service has bookings or packages. Hide it instead of deleting it."
+        )
     service.delete()
 
 
@@ -246,7 +284,7 @@ def set_avatar(mentor: MentorProfile, upload) -> MentorProfile:
             image.verify()
             fmt = image.format
             width, height = image.size
-    except (UnidentifiedImageError, OSError) as exc:
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         raise ValidationError({"avatar": "Upload a JPEG, PNG or WebP image."}) from exc
     if fmt not in AVATAR_FORMATS:
         raise ValidationError({"avatar": "Upload a JPEG, PNG or WebP image."})
@@ -254,7 +292,8 @@ def set_avatar(mentor: MentorProfile, upload) -> MentorProfile:
         raise ValidationError({"avatar": "Use an image no larger than 4000×4000 pixels."})
     upload.seek(0)
     old = mentor.avatar.name if mentor.avatar else None
-    mentor.avatar.save(f"avatar.{AVATAR_FORMATS[fmt]}", upload, save=True)
+    mentor.avatar.save(f"avatar.{AVATAR_FORMATS[fmt]}", upload, save=False)
+    mentor.save(update_fields=["avatar", "updated_at"])
     if old:
         mentor.avatar.storage.delete(old)
     return mentor
@@ -262,5 +301,6 @@ def set_avatar(mentor: MentorProfile, upload) -> MentorProfile:
 
 def clear_avatar(mentor: MentorProfile) -> MentorProfile:
     if mentor.avatar:
-        mentor.avatar.delete(save=True)
+        mentor.avatar.delete(save=False)
+        mentor.save(update_fields=["avatar", "updated_at"])
     return mentor
